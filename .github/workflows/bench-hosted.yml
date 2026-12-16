@@ -1,7 +1,6 @@
 name: Hosted SIMD benchmark
 on:
-  push:
-    branches: [bench/hosted-avx512-once]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -28,8 +27,9 @@ jobs:
           }
           GO
           go build -o "$RUNNER_TEMP/cpu" "$RUNNER_TEMP/cpu.go"
-          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/standard.test"
-          go test -c -o "$RUNNER_TEMP/simd.test"
+          go test ./...
+          go test -c -o "$RUNNER_TEMP/numbers.test"
+          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/numbers-standard.test"
           export SIMDPROM_BENCH_FILE="$RUNNER_TEMP/exposition.prom"
           (
             set -e
@@ -55,15 +55,15 @@ jobs:
           sha256sum "$SIMDPROM_BENCH_FILE"
           cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
           for trial in {1..6}; do
-            profiles=(standard native avx2 scalar)
-            if (( trial % 2 == 0 )); then profiles=(scalar avx2 native standard); fi
+            profiles=(standard scalar avx2 native)
+            if (( trial % 2 == 0 )); then profiles=(native avx2 scalar standard); fi
             for profile in "${profiles[@]}"; do
-              binary="$RUNNER_TEMP/simd.test"
+              debug=
+              binary="$RUNNER_TEMP/numbers.test"
               case "$profile" in
-                standard) debug=; binary="$RUNNER_TEMP/standard.test" ;;
-                native) debug= ;;
-                avx2) debug=cpu.avx512f=off ;;
+                standard) binary="$RUNNER_TEMP/numbers-standard.test" ;;
                 scalar) debug=cpu.avx512f=off,cpu.avx2=off ;;
+                avx2) debug=cpu.avx512f=off ;;
               esac
               printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$profile" "$trial" "$cpu"
               if [[ "$profile" == standard ]]; then echo "SIMD build disabled"; else GODEBUG="$debug" "$RUNNER_TEMP/cpu"; fi
