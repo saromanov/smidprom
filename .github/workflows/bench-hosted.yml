@@ -1,0 +1,57 @@
+name: Hosted SIMD benchmark
+on:
+  push:
+    branches: [bench/hosted-avx512-once]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Identify CPU and run paired benchmarks
+        run: |
+          lscpu
+          go version
+          cat > "$RUNNER_TEMP/cpu.go" <<'GO'
+          package main
+          import ("fmt"; "simd/archsimd")
+          func main() {
+            fmt.Printf("AVX512=%t AVX2=%t\n", archsimd.X86.AVX512(), archsimd.X86.AVX2())
+          }
+          GO
+          go build -o "$RUNNER_TEMP/cpu" "$RUNNER_TEMP/cpu.go"
+          go test -count=1 ./...
+          go test -c -o "$RUNNER_TEMP/parser.test"
+          export SIMDPROM_BENCH_FILE="$RUNNER_TEMP/exposition.prom"
+          python3 - <<'PY'
+          import os
+          with open(os.environ["SIMDPROM_BENCH_FILE"], "w", encoding="ascii") as f:
+              for i in range(131072):
+                  metric = "http_request_duration_seconds_" + "long_component_" * (i % 5)
+                  path = "/api/v1/" + "resource/" * (i % 13) + str(i % 4096)
+                  f.write(f'{metric}{{method="GET",path="{path}",status="{200 + i % 5}"}} {i % 10000}.125\n')
+          PY
+          wc -lc "$SIMDPROM_BENCH_FILE"
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          for trial in {1..6}; do
+            for profile in native avx2 scalar; do
+              case "$profile" in
+                native) debug= ;;
+                avx2) debug=cpu.avx512f=off ;;
+                scalar) debug=cpu.avx512f=off,cpu.avx2=off ;;
+              esac
+              printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$profile" "$trial" "$cpu"
+              GODEBUG="$debug" "$RUNNER_TEMP/cpu"
+              GODEBUG="$debug" taskset -c "$cpu" "$RUNNER_TEMP/parser.test" \
+                -test.run='^$' -test.bench='^Benchmark(Parser|Exposition)$' \
+                -test.benchmem -test.benchtime=500ms -test.cpu=1
+            done
+          done
