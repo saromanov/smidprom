@@ -36,7 +36,7 @@ jobs:
             container=$(docker run --rm -d -p 127.0.0.1:19090:9090 prom/prometheus:v3.17.0)
             trap 'docker stop "$container" >/dev/null' EXIT
             base=http://127.0.0.1:19090
-            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "$base/-/ready" >/dev/null
+            curl -fsS --retry 20 --retry-all-errors --retry-connrefused --retry-delay 1 "$base/-/ready" >/dev/null
             for snapshot in {1..13}; do
               curl -fsS -G --data-urlencode 'query=sum(go_goroutines)' "$base/api/v1/query" >/dev/null
               curl -fsS -H 'Accept: text/plain;version=0.0.4' "$base/metrics"
