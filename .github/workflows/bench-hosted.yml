@@ -28,30 +28,47 @@ jobs:
           }
           GO
           go build -o "$RUNNER_TEMP/cpu" "$RUNNER_TEMP/cpu.go"
-          go test -count=1 ./...
-          go test -c -o "$RUNNER_TEMP/parser.test"
+          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/standard.test"
+          go test -c -o "$RUNNER_TEMP/simd.test"
           export SIMDPROM_BENCH_FILE="$RUNNER_TEMP/exposition.prom"
-          python3 - <<'PY'
-          import os
-          with open(os.environ["SIMDPROM_BENCH_FILE"], "w", encoding="ascii") as f:
-              for i in range(131072):
-                  metric = "http_request_duration_seconds_" + "long_component_" * (i % 5)
-                  path = "/api/v1/" + "resource/" * (i % 13) + str(i % 4096)
-                  f.write(f'{metric}{{method="GET",path="{path}",status="{200 + i % 5}"}} {i % 10000}.125\n')
+          (
+            set -e
+            container=$(docker run --rm -d -p 127.0.0.1:19090:9090 prom/prometheus:v3.17.0)
+            trap 'docker stop "$container" >/dev/null' EXIT
+            base=http://127.0.0.1:19090
+            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "$base/-/ready" >/dev/null
+            for snapshot in {1..13}; do
+              curl -fsS -G --data-urlencode 'query=sum(go_goroutines)' "$base/api/v1/query" >/dev/null
+              curl -fsS -H 'Accept: text/plain;version=0.0.4' "$base/metrics"
+            done > "$RUNNER_TEMP/snapshots.txt"
+          )
+          python3 - "$RUNNER_TEMP/snapshots.txt" "$SIMDPROM_BENCH_FILE" <<'PY'
+          from pathlib import Path
+          import sys
+          source = Path(sys.argv[1]).read_bytes()
+          assert source and source.endswith(b"\n"), "Expected complete Prometheus text lines"
+          target = 64 * 1024**2
+          repeats = (target + len(source) - 1) // len(source)
+          Path(sys.argv[2]).write_bytes(source * repeats)
           PY
           wc -lc "$SIMDPROM_BENCH_FILE"
+          sha256sum "$SIMDPROM_BENCH_FILE"
           cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
           for trial in {1..6}; do
-            for profile in native avx2 scalar; do
+            profiles=(standard native avx2 scalar)
+            if (( trial % 2 == 0 )); then profiles=(scalar avx2 native standard); fi
+            for profile in "${profiles[@]}"; do
+              binary="$RUNNER_TEMP/simd.test"
               case "$profile" in
+                standard) debug=; binary="$RUNNER_TEMP/standard.test" ;;
                 native) debug= ;;
                 avx2) debug=cpu.avx512f=off ;;
                 scalar) debug=cpu.avx512f=off,cpu.avx2=off ;;
               esac
               printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$profile" "$trial" "$cpu"
-              GODEBUG="$debug" "$RUNNER_TEMP/cpu"
-              GODEBUG="$debug" taskset -c "$cpu" "$RUNNER_TEMP/parser.test" \
-                -test.run='^$' -test.bench='^Benchmark(Parser|Exposition)$' \
-                -test.benchmem -test.benchtime=500ms -test.cpu=1
+              if [[ "$profile" == standard ]]; then echo "SIMD build disabled"; else GODEBUG="$debug" "$RUNNER_TEMP/cpu"; fi
+              GODEBUG="$debug" taskset -c "$cpu" "$binary" \
+                -test.run='^$' -test.bench='^BenchmarkExposition$' \
+                -test.benchmem -test.benchtime=3x -test.cpu=1
             done
           done
