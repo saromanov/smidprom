@@ -6,9 +6,14 @@ with optional SIMD acceleration on amd64. It has no third-party dependencies.
 
 ## Quick start
 
-Requires Go 1.27.5. Run `go test ./...` from the repository directory to
-verify a checkout. Given the bytes from a Prometheus scrape, iterate over
-samples and decode values on demand.
+Requires Go 1.27.5. From your Go module, install the package with:
+
+```sh
+go get github.com/saromanov/smidprom
+```
+
+Import `github.com/saromanov/smidprom` to iterate over the bytes from a
+Prometheus scrape and decode values on demand.
 
 ```go
 p := smidprom.NewParser(data)
