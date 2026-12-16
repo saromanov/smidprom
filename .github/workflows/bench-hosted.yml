@@ -1,0 +1,74 @@
+name: Hosted SIMD benchmark
+on:
+  push:
+    branches: [bench/hosted-avx512-once]
+permissions:
+  contents: read
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Identify CPU and run paired benchmarks
+        run: |
+          lscpu
+          go version
+          cat > "$RUNNER_TEMP/cpu.go" <<'GO'
+          package main
+          import ("fmt"; "simd/archsimd")
+          func main() {
+            fmt.Printf("AVX512=%t AVX2=%t\n", archsimd.X86.AVX512(), archsimd.X86.AVX2())
+          }
+          GO
+          go build -o "$RUNNER_TEMP/cpu" "$RUNNER_TEMP/cpu.go"
+          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/standard.test"
+          go test -c -o "$RUNNER_TEMP/simd.test"
+          export SIMDPROM_BENCH_FILE="$RUNNER_TEMP/exposition.prom"
+          (
+            set -e
+            container=$(docker run --rm -d -p 127.0.0.1:19090:9090 prom/prometheus:v3.17.0)
+            trap 'docker stop "$container" >/dev/null' EXIT
+            base=http://127.0.0.1:19090
+            curl -fsS --retry 20 --retry-all-errors --retry-connrefused --retry-delay 1 "$base/-/ready" >/dev/null
+            for snapshot in {1..13}; do
+              curl -fsS -G --data-urlencode 'query=sum(go_goroutines)' "$base/api/v1/query" >/dev/null
+              curl -fsS -H 'Accept: text/plain;version=0.0.4' "$base/metrics"
+            done > "$RUNNER_TEMP/snapshots.txt"
+          )
+          python3 - "$RUNNER_TEMP/snapshots.txt" "$SIMDPROM_BENCH_FILE" <<'PY'
+          from pathlib import Path
+          import sys
+          source = Path(sys.argv[1]).read_bytes()
+          assert source and source.endswith(b"\n"), "Expected complete Prometheus text lines"
+          target = 64 * 1024**2
+          repeats = (target + len(source) - 1) // len(source)
+          Path(sys.argv[2]).write_bytes(source * repeats)
+          PY
+          wc -lc "$SIMDPROM_BENCH_FILE"
+          sha256sum "$SIMDPROM_BENCH_FILE"
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          for trial in {1..6}; do
+            profiles=(standard native avx2 scalar)
+            if (( trial % 2 == 0 )); then profiles=(scalar avx2 native standard); fi
+            for profile in "${profiles[@]}"; do
+              binary="$RUNNER_TEMP/simd.test"
+              case "$profile" in
+                standard) debug=; binary="$RUNNER_TEMP/standard.test" ;;
+                native) debug= ;;
+                avx2) debug=cpu.avx512f=off ;;
+                scalar) debug=cpu.avx512f=off,cpu.avx2=off ;;
+              esac
+              printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$profile" "$trial" "$cpu"
+              if [[ "$profile" == standard ]]; then echo "SIMD build disabled"; else GODEBUG="$debug" "$RUNNER_TEMP/cpu"; fi
+              GODEBUG="$debug" taskset -c "$cpu" "$binary" \
+                -test.run='^$' -test.bench='^BenchmarkExposition$' \
+                -test.benchmem -test.benchtime=3x -test.cpu=1
+            done
+          done
