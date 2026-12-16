@@ -73,20 +73,23 @@ bytes and carriage returns in the same pass.
 `float64`. It loads the corpus before timing. `Buffer` parses the byte slice
 directly and `Reader` uses an in-memory `bytes.Reader`.
 
-Median throughput from six repeats per configuration on one pinned AMD EPYC
-9V74 logical CPU using Go 1.27.5. The 67,609,280-byte corpus was built by
-repeating 13 Prometheus 3.17.0 scrapes and contains 523,271 samples per pass.
-[GitHub Actions run and benchmark commands](https://github.com/saromanov/smidprom/actions/runs/49742326407)
+Median throughput from six paired repeats per configuration on one pinned AMD
+EPYC 9V45 logical CPU using Go 1.27.5. Each pass parsed 523,271 samples from a
+67,636,774-byte corpus built by repeating 13 Prometheus 3.17.0 scrapes.
+[GitHub Actions run and benchmark commands](https://github.com/saromanov/smidprom/actions/runs/49747680584)
 
-| Build | Buffer (MB/s) | Reader (MB/s) |
+| Build | Buffer before → after (MB/s) | Reader before → after (MB/s) |
 | --- | ---: | ---: |
-| Standard | 1,010.56 | 966.22 |
-| AVX2 | 1,327.55 (+31.4%) | 1,024.70 (+6.1%) |
-| AVX-512 | 1,394.01 (+37.9%) | 1,046.24 (+8.3%) |
+| Standard | 1,286.01 → 1,311.40 (+2.0%) | 1,201.03 → 1,238.44 (+3.1%) |
+| SIMD build, scalar fallback | 1,091.91 → 1,120.62 (+2.6%) | 1,085.63 → 1,120.92 (+3.3%) |
+| AVX2 | 1,596.92 → 1,699.64 (+6.4%) | 1,286.19 → 1,299.14 (+1.0%) |
+| AVX-512 | 1,641.85 → 1,713.43 (+4.4%) | 1,291.50 → 1,300.88 (+0.7%) |
 
-Percentages compare builds of the same revision. In all three builds,
-`Buffer` recorded 0 allocations per pass and `Reader` recorded 3 allocations
-and 4,240 bytes per pass.
+Each percentage compares the unescaped label optimization (`425c5e9`) with
+its baseline (`bbe8dcf`) in the same build configuration. The Reader median
+gains are small relative to the spread of repeated measurements. All runs
+recorded 0 allocations per pass for Buffer and 3 allocations (4,240 bytes) for
+Reader.
 
 To benchmark your own scrape, run these commands from the repository root.
 Use the same file for each build. The second command selects the best

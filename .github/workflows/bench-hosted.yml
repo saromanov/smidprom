@@ -1,6 +1,10 @@
 name: Hosted SIMD benchmark
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Optional baseline commit SHA
+        type: string
 permissions:
   contents: read
 jobs:
@@ -9,8 +13,11 @@ jobs:
     timeout-minutes: 10
     env:
       GOEXPERIMENT: simd
+      BENCH_BASELINE: ${{ inputs.baseline }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -28,8 +35,19 @@ jobs:
           GO
           go build -o "$RUNNER_TEMP/cpu" "$RUNNER_TEMP/cpu.go"
           go test ./...
-          go test -c -o "$RUNNER_TEMP/numbers.test"
-          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/numbers-standard.test"
+          versions=(candidate)
+          go test -c -o "$RUNNER_TEMP/candidate-simd.test"
+          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/candidate-standard.test"
+          if [[ -n "$BENCH_BASELINE" ]]; then
+            [[ "$BENCH_BASELINE" =~ ^[0-9a-f]{40}$ ]]
+            git worktree add --detach "$RUNNER_TEMP/baseline" "$BENCH_BASELINE"
+            (
+              cd "$RUNNER_TEMP/baseline"
+              go test -c -o "$RUNNER_TEMP/baseline-simd.test"
+              GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/baseline-standard.test"
+            )
+            versions=(baseline candidate)
+          fi
           export SIMDPROM_BENCH_FILE="$RUNNER_TEMP/exposition.prom"
           (
             set -e
@@ -58,17 +76,21 @@ jobs:
             profiles=(standard scalar avx2 native)
             if (( trial % 2 == 0 )); then profiles=(native avx2 scalar standard); fi
             for profile in "${profiles[@]}"; do
-              debug=
-              binary="$RUNNER_TEMP/numbers.test"
-              case "$profile" in
-                standard) binary="$RUNNER_TEMP/numbers-standard.test" ;;
-                scalar) debug=cpu.avx512f=off,cpu.avx2=off ;;
-                avx2) debug=cpu.avx512f=off ;;
-              esac
-              printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$profile" "$trial" "$cpu"
-              if [[ "$profile" == standard ]]; then echo "SIMD build disabled"; else GODEBUG="$debug" "$RUNNER_TEMP/cpu"; fi
-              GODEBUG="$debug" taskset -c "$cpu" "$binary" \
-                -test.run='^$' -test.bench='^BenchmarkExposition$' \
-                -test.benchmem -test.benchtime=3x -test.cpu=1
+              trial_versions=("${versions[@]}")
+              if (( trial % 2 == 0 )) && [[ -n "$BENCH_BASELINE" ]]; then trial_versions=(candidate baseline); fi
+              for version in "${trial_versions[@]}"; do
+                debug=
+                binary="$RUNNER_TEMP/$version-simd.test"
+                case "$profile" in
+                  standard) binary="$RUNNER_TEMP/$version-standard.test" ;;
+                  scalar) debug=cpu.avx512f=off,cpu.avx2=off ;;
+                  avx2) debug=cpu.avx512f=off ;;
+                esac
+                printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$version-$profile" "$trial" "$cpu"
+                if [[ "$profile" == standard ]]; then echo "SIMD build disabled"; else GODEBUG="$debug" "$RUNNER_TEMP/cpu"; fi
+                GODEBUG="$debug" taskset -c "$cpu" "$binary" \
+                  -test.run='^$' -test.bench='^BenchmarkExposition$' \
+                  -test.benchmem -test.benchtime=3x -test.cpu=1
+              done
             done
           done
