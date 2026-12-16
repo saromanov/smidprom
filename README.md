@@ -78,18 +78,18 @@ EPYC 9V45 logical CPU using Go 1.27.5. Each pass parsed 523,271 samples from a
 67,636,774-byte corpus built by repeating 13 Prometheus 3.17.0 scrapes.
 [GitHub Actions run and benchmark commands](https://github.com/saromanov/smidprom/actions/runs/49747680584)
 
-| Build | Buffer before → after (MB/s) | Reader before → after (MB/s) |
-| --- | ---: | ---: |
-| Standard | 1,286.01 → 1,311.40 (+2.0%) | 1,201.03 → 1,238.44 (+3.1%) |
-| SIMD build, scalar fallback | 1,091.91 → 1,120.62 (+2.6%) | 1,085.63 → 1,120.92 (+3.3%) |
-| AVX2 | 1,596.92 → 1,699.64 (+6.4%) | 1,286.19 → 1,299.14 (+1.0%) |
-| AVX-512 | 1,641.85 → 1,713.43 (+4.4%) | 1,291.50 → 1,300.88 (+0.7%) |
+| Build | Buffer (MB/s) | vs. baseline | Reader (MB/s) | vs. baseline |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline standard build | 1,286.01 | — | 1,201.03 | — |
+| Optimized standard build | 1,311.40 | +2.0% | 1,238.44 | +3.1% |
+| Optimized SIMD build, scalar fallback | 1,120.62 | -12.9% | 1,120.92 | -6.7% |
+| Optimized AVX2 | 1,699.64 | +32.2% | 1,299.14 | +8.2% |
+| Optimized AVX-512 | 1,713.43 | +33.2% | 1,300.88 | +8.3% |
 
-Each percentage compares the unescaped label optimization (`425c5e9`) with
-its baseline (`bbe8dcf`) in the same build configuration. The Reader median
-gains are small relative to the spread of repeated measurements. All runs
-recorded 0 allocations per pass for Buffer and 3 allocations (4,240 bytes) for
-Reader.
+All percentages use the same reference for each API, the standard build of
+the original commit (`bbe8dcf`). The optimized builds include the unescaped
+label fast path (`425c5e9`). All runs recorded 0 allocations per pass for Buffer
+and 3 allocations (4,240 bytes) for Reader.
 
 To benchmark your own scrape, run these commands from the repository root.
 Use the same file for each build. The second command selects the best
