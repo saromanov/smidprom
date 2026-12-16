@@ -23,6 +23,40 @@ func TestParser(t *testing.T) {
 	}
 }
 
+func TestLabelBoundaries(t *testing.T) {
+	p := NewParser([]byte(`m{ a = "b=1,\"}", b_2 = "ok" , } 1`))
+	if !p.Next() {
+		t.Fatal(p.Err())
+	}
+	if got, ok := p.RawLabel("b_2"); !ok || string(got) != "ok" {
+		t.Fatalf("b_2 = %q, found = %t", got, ok)
+	}
+	if _, ok := p.RawLabel("b"); ok {
+		t.Fatal("matched a name inside a quoted value")
+	}
+	for _, name := range []string{"a:b", "a b", "1a", "a"} {
+		p := NewParser([]byte(`m{a="1", ` + name + ` = "2"} 1`))
+		if p.Next() || p.Err() == nil {
+			t.Errorf("accepted invalid or duplicate label %q", name)
+		}
+	}
+}
+
+func TestNumberTokenBoundaries(t *testing.T) {
+	for _, value := range []string{"-.5e+2", "1.", "+Inf", "-Inf", "NaN"} {
+		p := NewParser([]byte("m " + value + "\t123\n"))
+		if !p.Next() || string(p.RawValue()) != value || string(p.RawTimestamp()) != "123" {
+			t.Errorf("value %q: got %q with timestamp %q, err=%v", value, p.RawValue(), p.RawTimestamp(), p.Err())
+		}
+	}
+	for _, value := range []string{"1e+", "1#x", "1.2.3", "NaN0", "+Inf0"} {
+		p := NewParser([]byte("m " + value + "\n"))
+		if p.Next() || p.Err() == nil {
+			t.Errorf("accepted malformed number %q", value)
+		}
+	}
+}
+
 func TestMalformed(t *testing.T) {
 	p := NewParser([]byte("metric{bad=\"unterminated} 1\n"))
 	if p.Next() || p.Err() == nil {

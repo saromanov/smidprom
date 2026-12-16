@@ -1,76 +1,103 @@
 # smidprom
 
-smidprom is an experimental Go library for parsing Prometheus text and
-OpenMetrics 1.0 expositions. It supports byte slices and buffered readers,
-with optional SIMD acceleration on amd64. It has no third-party dependencies.
+[![Go CI](https://github.com/saromanov/smidprom/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/saromanov/smidprom/actions/workflows/ci.yml)
+[![Go package documentation](https://pkg.go.dev/badge/github.com/saromanov/smidprom.svg)](https://pkg.go.dev/github.com/saromanov/smidprom)
 
-## Quick start
+An experimental Go parser for Prometheus text and OpenMetrics 1.0 expositions.
+It iterates over samples from a byte slice or an `io.Reader`, decodes values
+on demand, and supports optional AVX2 and AVX-512 acceleration on amd64.
+It has no third-party dependencies.
 
-Requires Go 1.27.5. From your Go module, install the package with:
+## Install
+
+Requires Go 1.27.5. Run this from your Go module.
 
 ```sh
 go get github.com/saromanov/smidprom
 ```
 
-Import `github.com/saromanov/smidprom` to iterate over the bytes from a
-Prometheus scrape and decode values on demand.
+## Usage
 
 ```go
-p := smidprom.NewParser(data)
-for p.Next() {
-    if method, ok := p.RawLabel("method"); ok {
-        value, err := p.Value()
-        if err != nil {
-            return err
-        }
-        consume(method, value)
-    }
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"github.com/saromanov/smidprom"
+)
+
+func main() {
+	data := []byte("http_requests_total{method=\"GET\"} 42\n")
+	p := smidprom.NewParser(data)
+	for p.Next() {
+		value, err := p.Value()
+		if err != nil {
+			log.Fatal(err)
+		}
+		method, _ := p.RawLabel("method")
+		fmt.Printf("%s %s %g\n", p.Name(), method, value)
+	}
+	if err := p.Err(); err != nil {
+		log.Fatal(err)
+	}
 }
-return p.Err()
 ```
 
-Use `NewReader(r)` for incremental Prometheus text parsing. The reader path
-buffers a line at a time, including lines larger than the internal buffer.
-Returned slices from a reader are valid until the next call to `Next`.
+| Input | Prometheus text | OpenMetrics 1.0 |
+| --- | --- | --- |
+| Byte slice | `NewParser(data)` | `NewOpenMetrics(data)` |
+| Reader | `NewReader(r)` | `NewOpenMetricsReader(r)` |
 
-Use `NewOpenMetrics(data)` or `NewOpenMetricsReader(r)` for OpenMetrics 1.0
-text. Read `Exemplar()` on each sample and always check `Err()` after the loop,
-including for a missing `# EOF` or content after it.
+Treat returned slices as read-only. With the reader APIs, copy slices you
+need to retain past the next call to `Next()`. `RawLabel` preserves backslash
+escapes. Use `Exemplar()` to access an OpenMetrics sample's exemplar.
 
-The parser checks legacy ASCII identifiers, UTF-8, numeric syntax, label
-escapes, duplicate labels, and metadata directive syntax. It skips metadata
-after validation. It does not enforce metric-family semantics such as metadata
-ordering, sample uniqueness across lines, or histogram consistency. Quoted
-UTF-8 identifiers and OpenMetrics 2.0 are outside the current scope.
-`RawLabel` preserves backslash escapes.
+The parser validates sample syntax and metadata directives, skips metadata
+after validation, and checks for the OpenMetrics `# EOF` marker. Metric-family
+semantics such as histogram consistency and sample uniqueness across lines,
+quoted UTF-8 identifiers, and OpenMetrics 2.0 are outside its scope.
 
-## SIMD builds
+## SIMD
 
-Run `go test ./...` for the standard path and
-`GOEXPERIMENT=simd go test ./...` for the optional amd64 SIMD paths
-which select AVX-512 or AVX2 at runtime. Reader constructors use buffered I/O.
+Build or test with `GOEXPERIMENT=simd` to enable runtime selection of AVX-512,
+AVX2, or scalar code on amd64. A standard build uses the scalar implementation.
+Both APIs can use SIMD for identifier prefixes and quoted label values. The
+byte-slice API also uses SIMD to find line endings and check for non-ASCII
+bytes and carriage returns in the same pass.
 
 ## Benchmarks
 
-Point the benchmark at a captured Prometheus text exposition.
+`BenchmarkExposition` validates the input and converts every sample value to
+`float64`. It loads the corpus before timing. `Buffer` parses the byte slice
+directly and `Reader` uses an in-memory `bytes.Reader`.
+
+Median throughput from six repeats per configuration on one pinned AMD EPYC
+9V74 logical CPU using Go 1.27.5. The 67,609,280-byte corpus was built by
+repeating 13 Prometheus 3.17.0 scrapes and contains 523,271 samples per pass.
+[GitHub Actions run and benchmark commands](https://github.com/saromanov/smidprom/actions/runs/49742326407)
+
+| Build | Buffer (MB/s) | Reader (MB/s) |
+| --- | ---: | ---: |
+| Standard | 1,010.56 | 966.22 |
+| AVX2 | 1,327.55 (+31.4%) | 1,024.70 (+6.1%) |
+| AVX-512 | 1,394.01 (+37.9%) | 1,046.24 (+8.3%) |
+
+Percentages compare builds of the same revision. In all three builds,
+`Buffer` recorded 0 allocations per pass and `Reader` recorded 3 allocations
+and 4,240 bytes per pass.
+
+To benchmark your own scrape, run these commands from the repository root.
+Use the same file for each build. The second command selects the best
+available SIMD path at runtime. The third caps it at AVX2.
 
 ```sh
-export SIMDPROM_BENCH_FILE=/path/to/prometheus.txt
-go test -run '^$' -bench '^BenchmarkExposition$' -count=5
-GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkExposition$' -count=5
-GOEXPERIMENT=simd GODEBUG=cpu.avx2=off,cpu.avx512f=off go test -run '^$' -bench '^BenchmarkExposition$' -count=5
+export SIMDPROM_BENCH_FILE=/absolute/path/to/prometheus.txt
+GOEXPERIMENT= go test -run '^$' -bench '^BenchmarkExposition$' -benchmem -count=6 -cpu=1
+GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkExposition$' -benchmem -count=6 -cpu=1
+GOEXPERIMENT=simd GODEBUG=cpu.avx512f=off go test -run '^$' -bench '^BenchmarkExposition$' -benchmem -count=6 -cpu=1
 ```
-
-The benchmark reads the file before timing and decodes each sample value.
-The buffer and reader variants share the same input. Only the buffer
-variant can use SIMD to find line boundaries and check for ASCII and carriage returns in the same pass. Both APIs can use SIMD for identifier prefixes and quoted label values.
-
-
-On one pinned AMD EPYC 9V74 core, a 64 MiB corpus assembled from 13 real
-Prometheus 3.17.0 scrapes reached 775 MB/s with AVX2. Each pass parsed 516,316
-samples and converted their values to float64, with zero measured allocations.
-The figure is the median of six runs. AVX-512 compiled successfully and still
-needs runtime validation on compatible hardware.
 
 ## License
 

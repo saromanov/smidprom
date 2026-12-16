@@ -39,10 +39,15 @@ func (p *Parser) Err() error           { return p.err }
 
 func space(c byte) bool { return c == ' ' || c == '\t' }
 
-func trim(s []byte) []byte {
+func skipSpace(s []byte) []byte {
 	for len(s) > 0 && space(s[0]) {
 		s = s[1:]
 	}
+	return s
+}
+
+func trim(s []byte) []byte {
+	s = skipSpace(s)
 	for len(s) > 0 && space(s[len(s)-1]) {
 		s = s[:len(s)-1]
 	}
@@ -174,8 +179,8 @@ func (p *Parser) parse(row []byte) bool {
 			return false
 		}
 	}
-	p.value, tail = token(trim(tail))
-	if !validNumber(p.value) {
+	p.value, tail = numberToken(skipSpace(tail))
+	if len(p.value) == 0 {
 		return false
 	}
 	if len(tail) > 0 && tail[0] != '#' {
@@ -203,11 +208,11 @@ func labelSet(s []byte) (labels, tail []byte, ok bool) {
 		return nil, nil, false
 	}
 	start := s[1:]
-	rest := trim(start)
+	rest := skipSpace(start)
 	var seen [8][]byte
 	names := seen[:0]
 	for len(rest) > 0 && rest[0] != '}' {
-		name, _, next, ok := readLabel(rest)
+		name, next, ok := readLabel(rest)
 		if !ok || len(next) == 0 {
 			return nil, nil, false
 		}
@@ -219,7 +224,7 @@ func labelSet(s []byte) (labels, tail []byte, ok bool) {
 		names = append(names, name)
 		rest = next
 		if rest[0] == ',' {
-			rest = trim(rest[1:])
+			rest = skipSpace(rest[1:])
 			continue
 		}
 		if rest[0] != '}' {
@@ -232,36 +237,52 @@ func labelSet(s []byte) (labels, tail []byte, ok bool) {
 	return start[:len(start)-len(rest)], rest[1:], true
 }
 
-func readLabel(s []byte) (name, value, rest []byte, ok bool) {
-	i := bytes.IndexByte(s, '=')
-	if i <= 0 {
+func readLabel(s []byte) (name, rest []byte, ok bool) {
+	if len(s) == 0 || digit(s[0]) {
 		return
 	}
-	name = trim(s[:i])
-	if !validLabelName(name) {
+	i := 0
+	for i < len(s) && metricByte[s[i]] && s[i] != ':' {
+		i++
+	}
+	if i == 0 {
 		return
 	}
-	s = trim(s[i+1:])
+	name = s[:i]
+	s = skipSpace(s[i:])
+	if len(s) == 0 || s[0] != '=' {
+		return
+	}
+	s = skipSpace(s[1:])
 	if len(s) == 0 || s[0] != '"' {
 		return
 	}
 	s = s[1:]
+	end := labelValueEnd(s)
+	if end < 0 {
+		return
+	}
+	return name, skipSpace(s[end+1:]), true
+}
+
+// labelValueEnd finds the closing quote after the opening quote has been consumed.
+func labelValueEnd(s []byte) int {
 	offset := 0
 	for offset < len(s) {
 		next := quoteSpecial(s[offset:])
 		if next < 0 {
-			return nil, nil, nil, false
+			return -1
 		}
 		i := offset + next
 		if s[i] == '"' {
-			return name, s[:i], trim(s[i+1:]), true
+			return i
 		}
 		if i+1 >= len(s) || (s[i+1] != 'n' && s[i+1] != '"' && s[i+1] != '\\') {
-			return nil, nil, nil, false
+			return -1
 		}
 		offset = i + 2
 	}
-	return nil, nil, nil, false
+	return -1
 }
 
 func quoteSpecialScalar(s []byte) int {
@@ -279,18 +300,30 @@ func (p *Parser) RawLabel(key string) ([]byte, bool) {
 }
 
 func lookupLabel(labels []byte, key string) ([]byte, bool) {
-	for s := trim(labels); len(s) > 0; {
-		name, value, rest, ok := readLabel(s)
-		if !ok {
+	// labelSet already validated the names, delimiters and escape sequences.
+	for s := skipSpace(labels); len(s) > 0; {
+		eq := bytes.IndexByte(s, '=')
+		if eq < 0 {
+			break
+		}
+		name := trim(s[:eq])
+		quoted := skipSpace(s[eq+1:])
+		if len(quoted) == 0 {
+			break
+		}
+		value := quoted[1:]
+		end := labelValueEnd(value)
+		if end < 0 {
 			break
 		}
 		if string(name) == key {
-			return value, true
+			return value[:end], true
 		}
-		if len(rest) == 0 {
+		s = skipSpace(value[end+1:])
+		if len(s) == 0 || s[0] != ',' {
 			break
 		}
-		s = trim(rest[1:])
+		s = skipSpace(s[1:])
 	}
 	return nil, false
 }

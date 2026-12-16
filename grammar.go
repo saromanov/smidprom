@@ -40,23 +40,36 @@ func validLabelName(s []byte) bool {
 	return true
 }
 
-func validNumber(s []byte) bool {
-	switch string(s) {
-	case "NaN", "Inf", "+Inf", "-Inf":
-		return true
-	}
-	return validDecimal(s)
+func validDecimal(s []byte) bool {
+	end := decimalEnd(s)
+	return end != 0 && end == len(s)
 }
 
-func validDecimal(s []byte) bool {
-	if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
-		s = s[1:]
+func numberToken(s []byte) (value, tail []byte) {
+	if end := decimalEnd(s); end != 0 {
+		if end == len(s) || space(s[end]) {
+			return s[:end], skipSpace(s[end:])
+		}
+		return nil, nil
 	}
+	value, tail = token(s)
+	switch string(value) {
+	case "NaN", "Inf", "+Inf", "-Inf":
+		return value, tail
+	}
+	return nil, nil
+}
+
+func decimalEnd(s []byte) int {
 	i := 0
+	if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+		i++
+	}
+	start := i
 	for i < len(s) && digit(s[i]) {
 		i++
 	}
-	digits := i
+	digits := i - start
 	if i < len(s) && s[i] == '.' {
 		i++
 		start := i
@@ -66,7 +79,7 @@ func validDecimal(s []byte) bool {
 		digits += i - start
 	}
 	if digits == 0 {
-		return false
+		return 0
 	}
 	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
 		i++
@@ -78,10 +91,10 @@ func validDecimal(s []byte) bool {
 			i++
 		}
 		if i == start {
-			return false
+			return 0
 		}
 	}
-	return i == len(s)
+	return i
 }
 
 func validMetadata(row []byte, om bool) bool {
@@ -142,9 +155,9 @@ func parseExemplar(s []byte) (Exemplar, bool) {
 	if !ok || len(tail) == 0 || (tail[0] != ' ' && tail[0] != '\t') {
 		return Exemplar{}, false
 	}
-	value, tail := token(trim(tail))
+	value, tail := numberToken(skipSpace(tail))
 	timestamp, extra := token(tail)
-	if !validNumber(value) || len(extra) > 0 || len(timestamp) > 0 && !validDecimal(timestamp) {
+	if len(value) == 0 || len(extra) > 0 || len(timestamp) > 0 && !validDecimal(timestamp) {
 		return Exemplar{}, false
 	}
 	return Exemplar{labels: labels, RawValue: value, RawTimestamp: timestamp}, true
