@@ -31,16 +31,8 @@ jobs:
           GO
           go build -o "$RUNNER_TEMP/cpu" "$RUNNER_TEMP/cpu.go"
           go test ./...
-          for version in base labels numbers; do
-            case "$version" in
-              base|labels)
-                git worktree add --detach "$RUNNER_TEMP/$version" "$(cat bench-$version-ref)"
-                dir="$RUNNER_TEMP/$version"
-                ;;
-              numbers) dir="$PWD" ;;
-            esac
-            (cd "$dir" && go test -c -o "$RUNNER_TEMP/$version.test")
-          done
+          go test -c -o "$RUNNER_TEMP/numbers.test"
+          GOEXPERIMENT= go test -c -o "$RUNNER_TEMP/numbers-standard.test"
           export SIMDPROM_BENCH_FILE="$RUNNER_TEMP/exposition.prom"
           (
             set -e
@@ -66,17 +58,19 @@ jobs:
           sha256sum "$SIMDPROM_BENCH_FILE"
           cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
           for trial in {1..6}; do
-            versions=(base labels numbers)
-            if (( trial % 2 == 0 )); then versions=(numbers labels base); fi
-            for profile in native avx2; do
+            profiles=(standard avx2 native)
+            if (( trial % 2 == 0 )); then profiles=(native avx2 standard); fi
+            for profile in "${profiles[@]}"; do
               debug=
-              if [[ "$profile" == avx2 ]]; then debug=cpu.avx512f=off; fi
-              for version in "${versions[@]}"; do
-                printf 'PROFILE=%s-%s TRIAL=%s CPU=%s ' "$version" "$profile" "$trial" "$cpu"
-                GODEBUG="$debug" "$RUNNER_TEMP/cpu"
-                GODEBUG="$debug" taskset -c "$cpu" "$RUNNER_TEMP/$version.test" \
-                  -test.run='^$' -test.bench='^BenchmarkExposition$' \
-                  -test.benchmem -test.benchtime=3x -test.cpu=1
-              done
+              binary="$RUNNER_TEMP/numbers.test"
+              case "$profile" in
+                standard) binary="$RUNNER_TEMP/numbers-standard.test" ;;
+                avx2) debug=cpu.avx512f=off ;;
+              esac
+              printf 'PROFILE=%s TRIAL=%s CPU=%s ' "$profile" "$trial" "$cpu"
+              if [[ "$profile" == standard ]]; then echo "SIMD build disabled"; else GODEBUG="$debug" "$RUNNER_TEMP/cpu"; fi
+              GODEBUG="$debug" taskset -c "$cpu" "$binary" \
+                -test.run='^$' -test.bench='^BenchmarkExposition$' \
+                -test.benchmem -test.benchtime=3x -test.cpu=1
             done
           done
