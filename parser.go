@@ -267,6 +267,10 @@ func readLabel(s []byte) (name, rest []byte, ok bool) {
 
 // labelValueEnd finds the closing quote after the opening quote has been consumed.
 func labelValueEnd(s []byte) int {
+	if end := bytes.IndexByte(s, '"'); end >= 0 && bytes.IndexByte(s[:end], '\\') < 0 {
+		return end
+	}
+
 	offset := 0
 	for offset < len(s) {
 		next := quoteSpecial(s[offset:])
