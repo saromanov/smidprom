@@ -179,8 +179,8 @@ func (p *Parser) parse(row []byte) bool {
 			return false
 		}
 	}
-	p.value, tail = token(trim(tail))
-	if !validNumber(p.value) {
+	p.value, tail = numberToken(skipSpace(tail))
+	if len(p.value) == 0 {
 		return false
 	}
 	if len(tail) > 0 && tail[0] != '#' {
