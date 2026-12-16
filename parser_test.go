@@ -23,6 +23,25 @@ func TestParser(t *testing.T) {
 	}
 }
 
+func TestLabelBoundaries(t *testing.T) {
+	p := NewParser([]byte(`m{ a = "b=1,\"}", b_2 = "ok" , } 1`))
+	if !p.Next() {
+		t.Fatal(p.Err())
+	}
+	if got, ok := p.RawLabel("b_2"); !ok || string(got) != "ok" {
+		t.Fatalf("b_2 = %q, found = %t", got, ok)
+	}
+	if _, ok := p.RawLabel("b"); ok {
+		t.Fatal("matched a name inside a quoted value")
+	}
+	for _, name := range []string{"a:b", "a b", "1a", "a"} {
+		p := NewParser([]byte(`m{a="1", ` + name + ` = "2"} 1`))
+		if p.Next() || p.Err() == nil {
+			t.Errorf("accepted invalid or duplicate label %q", name)
+		}
+	}
+}
+
 func TestMalformed(t *testing.T) {
 	p := NewParser([]byte("metric{bad=\"unterminated} 1\n"))
 	if p.Next() || p.Err() == nil {
